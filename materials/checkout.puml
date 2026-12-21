@@ -1,0 +1,57 @@
+@startuml
+title Чек 1042. Предложение на кассе (C2-A)
+hide footbox
+autonumber
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+actor "Кассир" as User
+participant "Касса" as POS
+participant "API и модуль выбора" as API
+participant "Согласия" as Consent
+participant "CRM" as CRM
+database "Правила и журнал" as DB
+queue "События" as Q
+participant "Оплата" as Pay
+User -> POS : Вручную • карта C17, кофе 600 ₽
+POS -> DB : sync • создать D1042, PENDING, R1042
+POS -> API : Синхронный HTTP-запрос в фоне\nR1042, чек 1042, rev=1, C17, POS, COFFEE × 1
+note over POS : Оплата доступна сразу.\nОкно показа меньше 500 мс.
+API -> Consent : sync • статус C17
+Consent --> API : sync • allowed, optOut
+alt Нет согласия или активен opt-out
+  API -> DB : sync • D1042, DISABLED, OPT_OUT
+  API --> POS : sync • без предложения, OPT_OUT
+  POS ->> Q : async • personalization_disabled, 1042
+else Есть согласие, обычный ответ
+  API -> CRM : sync • C17, период 30 суток
+  CRM --> API : sync • test, покупал COOKIE
+  API -> DB : sync • активные правила POS
+  DB --> API : sync • K7 v3, COOKIE, 8000 коп., приоритет 10
+  API -> DB : sync • сохранить K7 v3 и причину для ожидающего D1042
+  API --> POS : sync • R1042, rev=1, D1042, COOKIE, 8000 коп.
+  POS -> DB : sync • проверить окно и чек, зафиксировать SHOWN
+  POS --> User : Экран • добавить за 80 ₽ или пропустить
+  POS ->> Q : async • offer_shown, 1042, D1042, K7 v3, причина
+  User -> POS : Вручную • добавить за 80 ₽
+  POS -> API : sync • применить D1042 к 1042, rev=1
+  API -> Consent : sync • повторная проверка C17
+  Consent --> API : sync • разрешено
+  API -> DB : sync • проверить версию и чек, атомарно добавить строку и APPLIED
+  API --> POS : sync • rev=2, итого 68000 коп.
+  POS ->> Q : async • offer_accepted, 1042, D1042
+else Подбор ещё не завершён к 500 мс
+  POS -> DB : sync • закрыть R1042, TIMEOUT
+  POS ->> Q : async • personalization_error, 1042, TIMEOUT
+  note over POS : Не ждём позднего ответа. Оплата возможна сразу.
+  API --> POS : Поздний ответ R1042 в 650 мс
+  POS -> POS : Игнорировать ответ, оставить 600 ₽
+  POS ->> Q : async • LATE_RESPONSE, R1042
+end
+User -> POS : Вручную • к оплате
+POS -> DB : sync • зафиксировать сумму, PAYING
+POS -> Pay : sync • чек 1042, сумма 68000 или 60000 коп.
+Pay --> POS : sync • подтверждено
+POS -> DB : sync • PAID, время, сумма
+POS ->> Q : async • purchase_completed, 1042, сумма, группа
+POS --> User : Экран • чек оплачен
+@enduml
